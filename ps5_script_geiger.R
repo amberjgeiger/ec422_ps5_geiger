@@ -69,3 +69,77 @@ kept <- tibble(series = rownames(b), beta = b[, 1]) |>
 kept
 nrow(kept)
 
+
+#2.4
+
+#2.4a
+origins <- which(fm_u$date >= as.Date("1989-12-01"))
+own <- X[, "UNRATE"]           # this month's change in unemployment, for the AR(1)
+
+e_ar <- e_ridge <- e_lasso <- n_kept <- numeric(length(origins))
+for (j in seq_along(origins)) {
+  T <- origins[j]
+  tr <- 1:(T - 1)               # rows in this training sample
+  e_ar[j] <- y[T] - sum(coef(lm(y[tr] ~ own[tr])) * c(1, own[T]))
+  f_r <- glmnet(X[tr, ], y[tr], alpha = 0, lambda = grid)
+  f_l <- glmnet(X[tr, ], y[tr], alpha = 1, lambda = grid)
+  e_ridge[j] <- y[T] - predict(f_r, X[T, ], s = lam_ridge)
+  e_lasso[j] <- y[T] - predict(f_l, X[T, ], s = lam_lasso)
+  n_kept[j] <- sum(coef(f_l, s = lam_lasso)[-1] != 0)
+}
+
+unrate_results <- tibble(
+  Model = c("AR(1)", "Ridge", "Lasso"),
+  RMSE = sqrt(c(mean(e_ar^2), mean(e_ridge^2), mean(e_lasso^2))),
+  MAE = c(mean(abs(e_ar)), mean(abs(e_ridge)), mean(abs(e_lasso))))
+unrate_results
+
+#2.4b
+forecast::dm.test(e_ar, e_lasso, h = 1, power = 2)
+
+#2.4c
+ggplot(
+  tibble(date = fm_u$date[origins], n_kept = n_kept),
+  aes(x = date, y = n_kept)
+) +
+  geom_line() +
+  labs(
+    title = "# of Predictors Selected by Lasso",
+    x = "Forecast date",
+    y = "# of predictors"
+  ) +
+  theme_minimal()
+
+
+#2.5
+penalized_race <- function(target) {
+  d <- fm |> mutate(y_next = lead(.data[[target]])) |> filter(!is.na(y_next))
+  X <- d |> select(-date, -y_next) |> as.matrix()
+  y <- d$y_next
+  own <- X[, target]
+  train <- d$date < as.Date("1979-12-01")
+  val   <- d$date >= as.Date("1979-12-01") & d$date < as.Date("1989-12-01")
+  lam <- c(ridge = 0, lasso = 1) |>            # choose lambda on the validation sample
+    map_dbl(function(a) {
+      f <- glmnet(X[train, ], y[train], alpha = a, lambda = grid)
+      grid[which.min(colMeans((y[val] - predict(f, X[val, ]))^2))]
+    })
+  origins <- which(d$date >= as.Date("1989-12-01"))
+  e_ar <- e_ridge <- e_lasso <- numeric(length(origins))
+  for (j in seq_along(origins)) {
+    T <- origins[j]
+    tr <- 1:(T - 1)
+    e_ar[j] <- y[T] - sum(coef(lm(y[tr] ~ own[tr])) * c(1, own[T]))
+    f_r <- glmnet(X[tr, ], y[tr], alpha = 0, lambda = grid)
+    f_l <- glmnet(X[tr, ], y[tr], alpha = 1, lambda = grid)
+    e_ridge[j] <- y[T] - predict(f_r, X[T, ], s = lam["ridge"])
+    e_lasso[j] <- y[T] - predict(f_l, X[T, ], s = lam["lasso"])
+  }
+  tibble(target,
+         RMSE_AR = sqrt(mean(e_ar^2)),
+         RMSE_ridge = sqrt(mean(e_ridge^2)),
+         RMSE_lasso = sqrt(mean(e_lasso^2)))
+}
+
+penalized_race("UNRATE")    # it did in fact match my results in 2.4
+penalized_race("HOUST")
