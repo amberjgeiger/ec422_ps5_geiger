@@ -143,3 +143,54 @@ penalized_race <- function(target) {
 
 penalized_race("UNRATE")    # it did in fact match my results in 2.4
 penalized_race("HOUST")
+
+
+#Part 3: Trees, Forests, and Boosting: Peak Electricity Demand
+
+#3.1
+elec <- vic_elec |>
+  index_by(Date = as_date(Time)) |>
+  summarise(Peak = max(Demand) / 1e3,          # peak half-hourly demand (GW)
+            Temp = max(Temperature),           # daily max temperature (C)
+            Holiday = any(Holiday)) |>
+  mutate(Day = wday(Date, label = TRUE),       # day of the week
+         Lag1 = lag(Peak, 1),                  # yesterday's peak
+         Lag7 = lag(Peak, 7),                  # peak one week ago
+         TempLag1 = lag(Temp, 1)) |>           # yesterday's max temperature
+  filter(!is.na(Lag7)) |>
+  as_tibble()
+
+dim(elec)
+head(elec)
+summary(elec)
+
+#3.1a
+ggplot(elec, aes(x = Temp, y = Peak)) +
+  geom_point(alpha = 0.3) +
+  labs(
+    title = "Peak Electricity Demand (Daily) vs. Max Temperature",
+    x = "Daily Max Temperature (Celsus)",
+    y = "Peak Electricity Demand (GW)"
+  ) +
+  theme_minimal()
+
+#3.2
+features <- c("Day", "Holiday", "Temp", "Lag1", "Lag7")
+
+fit_xgb <- function(d, depth, eta, rounds) {
+  xgboost(x = d[features], y = d$Peak, nrounds = rounds, max_depth = depth,
+          learning_rate = eta, nthreads = 1, seed = 422)
+}
+
+tr <- filter(elec, year(Date) == 2012)
+va <- filter(elec, year(Date) == 2013)
+
+xgb_grid <- expand_grid(depth = c(2, 4, 6), eta = c(0.05, 0.3), rounds = c(100, 500))
+xgb_grid$val_rmse <- NA
+for (i in 1:nrow(xgb_grid)) {
+  m <- fit_xgb(tr, xgb_grid$depth[i], xgb_grid$eta[i], xgb_grid$rounds[i])
+  xgb_grid$val_rmse[i] <- sqrt(mean((va$Peak - predict(m, va[features]))^2))
+}
+xgb_grid <- arrange(xgb_grid, val_rmse)
+xgb_grid
+best <- xgb_grid[1, ]
